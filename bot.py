@@ -515,10 +515,57 @@ def flt_text(f):
     return " · ".join(parts)
 
 
+MY_PER = 5
+
+
+async def render_my(uid, page):
+    now = int(time.time())
+    items, total = await db.search({"seller_id": uid, "all": True}, page, MY_PER)
+    pages = max(1, -(-total // MY_PER))
+    st = await db.fetchone(
+        "SELECT COALESCE(SUM(views),0) v, COALESCE(SUM(promo_until>?),0) t FROM products WHERE seller_id=?",
+        (now, uid))
+    me = await db.get_user(uid)
+    text = ("📦 <b>Мои товары</b>\n━━━━━━━━━━━━━━━\n"
+            f"Всего: <b>{total}</b> · 🔥 в ТОПе: <b>{st['t']}</b> · 👁 просмотров: <b>{st['v']}</b>\n"
+            f"💎 Бонусное время ТОПа: <b>{fmt_min(me['bonus_min'])}</b>\n")
+    rows = []
+    if not items:
+        text += "\nУ вас пока нет товаров. Нажмите «➕ Добавить товар»."
+    for i, p in enumerate(items):
+        n = page * MY_PER + i + 1
+        if not p["active"]:
+            status = "🙈 скрыт от покупателей"
+        elif is_promo(p):
+            status = f"🔥 в ТОПе ещё {fmt_min((p['promo_until'] - now) / 60)}"
+        else:
+            status = "⚪ без ТОПа"
+        price = f"{fin_price(p)} {CURRENCY}" + (f" (−{p['discount']}%)" if p["discount"] else "")
+        text += (f"\n<b>{n}. {esc(p['title'][:40])}</b>\n"
+                 f"   💰 {price} · 👁 {p['views']} · 🛒 {p['buys']}\n   {status}\n")
+        rows.append([B(f"👁 {n}", f"p:{p['id']}"), B(f"✏️ {n}", f"ed:{p['id']}"),
+                     B(f"🚀 Буст {n}", f"promo:{p['id']}"), B(f"🗑 {n}", f"del:{p['id']}")])
+    if items:
+        text += "\n👁 открыть · ✏️ изменить · 🚀 продвинуть в ТОП · 🗑 удалить"
+    nav = []
+    if page > 0: nav.append(B("◀️", f"mpg:{page-1}"))
+    nav.append(B(f"{page+1}/{pages}", "noop"))
+    if page < pages - 1: nav.append(B("▶️", f"mpg:{page+1}"))
+    rows.append(nav)
+    rows.append([B("➕ Добавить товар", "my:add"), B("🔄 Обновить", f"mpg:{page}")])
+    return text, K(*rows)
+
+
+@user.callback_query(F.data == "my:add")
+async def my_add(cb: CallbackQuery, state: FSMContext):
+    await begin_add(cb.message, state)
+    await cb.answer()
+
+
 async def render(kind, uid, flt, page):
     if kind == "my":
-        f, pre = {"seller_id": uid, "all": True}, "mpg"
-    elif kind == "fav":
+        return await render_my(uid, page)
+    if kind == "fav":
         f, pre = {"fav_uid": uid}, "fpg"
     elif kind == "adm":
         f, pre = {"all": True}, "apg"
